@@ -578,6 +578,20 @@ def _wav(seconds: float = 0.5, rate: int = 16000) -> bytes:
     return buf.getvalue()
 
 
+def _silent_wav(seconds: float = 1.0, rate: int = 16000) -> bytes:
+    """Digital silence — what an accidental mic click produces."""
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b"\x00\x00" * int(seconds * rate))
+    return buf.getvalue()
+
+
 @pytest.fixture()
 def asr_stub(monkeypatch):
     """Replace asr.transcribe with a recorder that returns a fixed transcript."""
@@ -660,6 +674,28 @@ def test_transcribe_maps_a_bad_recording_to_400(client, monkeypatch):
                                 headers={"content-type": "application/octet-stream"})
     assert response.status_code == 400
     assert "not a readable WAV" in response.json()["detail"]
+
+
+def test_transcribe_rejects_digital_silence_without_the_model(client, monkeypatch):
+    """A stray mic click must not become a hallucinated transcript.
+
+    MEASURED: one second of silence transcribes to "네. 네." on moonshine-tiny-ko. This
+    goes through the real decoder and the real `_is_silent` — only the model load is
+    stubbed, which is what makes it a test of the ORDERING (the guard runs before the
+    checkpoint is touched) rather than of the guard's arithmetic.
+    """
+    test_client, _ = client
+
+    def boom(lang):
+        raise AssertionError("the model was loaded for a silent recording")
+
+    monkeypatch.setattr(server_module.asr, "_load", boom)
+    response = test_client.post(
+        "/api/transcribe?lang=ko", content=_silent_wav(),
+        headers={"content-type": "application/octet-stream"},
+    )
+    assert response.status_code == 400
+    assert "silent" in response.json()["detail"]
 
 
 def test_transcribe_maps_a_load_failure_to_502(client, monkeypatch):
@@ -1148,8 +1184,20 @@ def test_vds_chat_page_is_served_and_linked(client):
     assert 'value="150"' in page.text
     assert "VDS 시작 지연" in page.text
     assert 'id="status"' in page.text
+    # The voice arm: the mic button, its level meter and the meta line under the composer.
+    assert 'id="mic"' in page.text
+    assert 'id="mic-level"' in page.text
+    assert 'id="voice-meta"' in page.text
     index = test_client.get("/index.html")
     assert "/vds_chat.html" in index.text
+
+
+def test_the_shared_microphone_module_is_served(client):
+    """Both pages import it by absolute path, so it is an asset like any other."""
+    test_client, _ = client
+    module = test_client.get("/mic.js")
+    assert module.status_code == 200
+    assert "createRecorder" in module.text
 
 
 def test_oms_chat_intent_returns_backchannel(client, monkeypatch):

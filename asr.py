@@ -54,6 +54,13 @@ MIN_SAMPLES = SAMPLE_RATE // 10          # 100ms
 # cost is unbounded. The UI caps recordings well under this.
 MAX_SAMPLES = SAMPLE_RATE * 30           # 30s
 
+# Below this peak there is no speech to find. MEASURED, NOT ASSUMED: one second of digital
+# silence transcribes to "네. 네." on moonshine-tiny-ko — a confident hallucination rather
+# than an error, which for the chat demo means a stray mic click becomes a turn full of
+# nonsense. Real speech attenuated by 30 dB still peaks near 0.016, so this floor rejects
+# only actual silence and never a quiet microphone.
+MIN_PEAK = 1e-3
+
 
 class AsrError(RuntimeError):
     """A recognition failure the caller should surface rather than swallow.
@@ -156,6 +163,17 @@ def _wav_to_float32(wav_bytes: bytes) -> np.ndarray:
     return samples
 
 
+def _is_silent(samples: np.ndarray) -> bool:
+    """True when the recording holds no signal at all.
+
+    A pure function so the floor is testable without a model, and deliberately NOT part of
+    `_wav_to_float32`: decoding is a format concern ("is this a readable WAV?"), silence is
+    a model concern ("what would the model do with this?"), and the two must fail
+    differently.
+    """
+    return float(np.max(np.abs(samples))) < MIN_PEAK
+
+
 # ---- model loading and inference ------------------------------------------------------
 
 _LOAD_LOCK = threading.Lock()
@@ -223,6 +241,11 @@ def transcribe(wav_bytes: bytes, lang: str = DEFAULT_LANG) -> Dict[str, Any]:
     answered.
     """
     samples = _wav_to_float32(wav_bytes)
+    # Before the load on purpose. Two reasons, both measured: a silent upload must not
+    # reach for a (possibly not yet downloaded) checkpoint, and what the model would
+    # return for it — "네. 네." — is a hallucination, not an answer.
+    if _is_silent(samples):
+        raise AsrError(f"audio is silent (peak < {MIN_PEAK}); nothing to transcribe")
     processor, model = _load(lang)
 
     # torch is imported lazily for the same reason as in `_load`.

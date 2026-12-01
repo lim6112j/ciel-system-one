@@ -7,7 +7,7 @@
 <style>
   :root {
     --bg: #f6f7f9; --panel: #fff; --border: #d9dde3; --text: #1c2128;
-    --muted: #6b7280; --accent: #4f46e5; --accent-soft: #eef2ff;
+    --muted: #6b7280; --accent: #4f46e5; --accent-soft: #eef2ff; --danger: #dc2626;
   }
   * { box-sizing: border-box; }
   body {
@@ -39,6 +39,16 @@
   form#composer { display: flex; gap: 8px; align-items: center; }
   input[type="range"] { accent-color: var(--accent); }
   #vds-delay-value { color: var(--accent); font-weight: 600; }
+  #mic { border-radius: 999px; padding: 9px 14px; white-space: nowrap; }
+  #mic.rec { background: var(--danger); border-color: var(--danger); color: #fff;
+    font-weight: 600; animation: pulse 1.1s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.65; } }
+  .voice-row { margin-top: 10px; }
+  .meter { height: 8px; background: var(--accent-soft); border-radius: 4px;
+    overflow: hidden; }
+  .meter > div { height: 100%; width: 0%; background: var(--accent);
+    transition: width 60ms; }
+  #voice-meta { color: var(--muted); font-size: 12px; margin-top: 6px; min-height: 16px; }
   input[type="text"] {
     flex: 1; border: 1px solid var(--border); border-radius: 6px;
     padding: 9px 10px; font: inherit;
@@ -76,7 +86,9 @@
   <div class="note">
     이 예제는 지연 가리기 UX 시연입니다. <code>vds</code> 헤드는 길안내가 아니라
     <strong>배차 의도</strong>를 분류하도록 학습됐고, 그 라벨을 한국어 추임새 문구로
-    매핑합니다. 길안내 의도 자체를 맞히는 데모는 아닙니다.
+    매핑합니다. 길안내 의도 자체를 맞히는 데모는 아닙니다. 🎤 버튼을 누르고 말하면 로컬
+    Moonshine 한국어 STT가 받아써서 같은 대화로 보냅니다 — 첫 실행 때 한국어 체크포인트
+    (~110 MB)를 한 번 내려받습니다.
   </div>
 
   <div class="panel">
@@ -90,8 +102,11 @@
     </div>
     <form id="composer">
       <input id="message" type="text" autocomplete="off" placeholder="길을 물어보세요">
+      <button id="mic" type="button" title="마이크로 말하기">🎤 말하기</button>
       <button class="primary" type="submit">보내기</button>
     </form>
+    <div class="voice-row"><div class="meter"><div id="mic-level"></div></div></div>
+    <div id="voice-meta" aria-live="polite"></div>
     <div id="status" aria-live="polite"></div>
     <div id="warning" aria-live="polite" hidden></div>
   </div>

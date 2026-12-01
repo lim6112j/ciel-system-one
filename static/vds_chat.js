@@ -13,6 +13,13 @@ export const CONFIG = {
   delayValueId: "vds-delay-value",
   backchannelWho: "VDS — 추임새",
   answerWho: "laya — 길안내",
+  voice: {
+    buttonId: "mic",
+    levelId: "mic-level",
+    metaId: "voice-meta",
+    lang: "ko",
+    idleLabel: "🎤 말하기",
+  },
 };
 
 if (typeof document !== "undefined") wireChat(CONFIG);

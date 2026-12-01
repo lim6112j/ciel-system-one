@@ -184,8 +184,9 @@
 //
 // The walking, turning, fish and blockers all live in penguin_sim.js, which touches no
 // DOM. This file is only what a browser has and node does not: the canvas, the
-// microphone, the Web Audio plumbing, and the fetch. That split is why
-// `node --test test_penguin_sim.mjs` can check the world rules without a page.
+// microphone button, the level meter, and the fetch. That split is why
+// `node --test test_penguin_sim.mjs` can check the world rules without a page — and
+// `node --test test_mic.mjs` checks the capture path in /mic.js the same way.
 
 import {
   CELL, COLS, ROWS, W, H, HEADINGS, QUESTION,
@@ -193,6 +194,7 @@ import {
   measure, buildState,
 } from "/penguin_sim.js";
 import { parseCommand, describeCommand } from "/penguin_commands.js";
+import { createRecorder, browserEnv, postTranscribe } from "/mic.js";
 
 const canvas = document.getElementById("scene");
 const ctx = canvas.getContext("2d");
@@ -561,180 +563,66 @@ async function hearAndObey(transcript) {
 
 // ---- microphone ---------------------------------------------------------------
 //
-// The capture path deliberately avoids MediaRecorder: it hands back a webm/opus blob in
-// Chrome and something else again in Safari, and decoding that server-side would mean
-// shipping ffmpeg. Instead we take raw Float32 from an AudioWorklet, resample to 16 kHz
-// mono with an OfflineAudioContext, and build a PCM WAV in JS. The server then only ever
-// sees one format, which the stdlib `wave` module reads — no audio dependency at all.
+// The capture path used to live here inline. It now lives in /mic.js, shared with the VDS
+// chat page: a worklet taps the microphone, an OfflineAudioContext resamples to 16 kHz
+// mono, a PCM WAV is built by hand, and the server only ever sees that one format — which
+// the stdlib `wave` module reads. No audio dependency anywhere. What is left here is only
+// what a browser has: the button, the level meter, the meta line and the fetch.
 
-const TARGET_RATE = 16000;
-const MAX_SECONDS = 25;
+const micRecorder = createRecorder(browserEnv(), {
+  onLevel: peak => { $("level").style.width = `${Math.min(100, peak * 140)}%`; },
+  onState: next => {
+    const recording = next === "recording";
+    $("micBtn").classList.toggle("rec", recording);
+    $("micBtn").textContent = recording ? "⏺ Listening… click to stop" : "🎤 Click to speak";
+    if (!recording) $("level").style.width = "0%";
+  },
+  // MAX_SECONDS, so a forgotten click cannot record forever.
+  onAutoStop: () => finishRecording(),
+});
 
-let audioCtx = null, micStream = null, workletNode = null, sourceNode = null;
-let chunks = [], recording = false, recStarted = 0;
-
-async function ensureAudio() {
-  if (audioCtx) return audioCtx;
-  const Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!Ctx) throw new Error("this browser has no Web Audio support");
-  audioCtx = new Ctx();
-  // The worklet is inlined as a blob URL so the page stays a single file — the repo has
-  // no build step and no separate asset directory to put it in.
-  const src = `
-    class Tap extends AudioWorkletProcessor {
-      process(inputs) {
-        const ch = inputs[0] && inputs[0][0];
-        if (ch) this.port.postMessage(new Float32Array(ch));
-        return true;
-      }
-    }
-    registerProcessor("tap", Tap);
-  `;
-  const url = URL.createObjectURL(new Blob([src], { type: "application/javascript" }));
+$("micBtn").addEventListener("click", async () => {
+  if (busy) return;                       // one turn at a time, as everywhere else here
+  if (micRecorder.recording) { await finishRecording(); return; }
   try {
-    await audioCtx.audioWorklet.addModule(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-  return audioCtx;
-}
-
-async function startRecording() {
-  const ctxIn = await ensureAudio();
-  if (ctxIn.state === "suspended") await ctxIn.resume();
-
-  micStream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  });
-  sourceNode = ctxIn.createMediaStreamSource(micStream);
-  workletNode = new AudioWorkletNode(ctxIn, "tap");
-  chunks = [];
-  workletNode.port.onmessage = e => {
-    if (!recording) return;
-    chunks.push(e.data);
-    // Level meter, from the raw block.
-    let peak = 0;
-    for (let i = 0; i < e.data.length; i++) peak = Math.max(peak, Math.abs(e.data[i]));
-    $("level").style.width = `${Math.min(100, peak * 140)}%`;
-    // Auto-stop, so a forgotten click cannot record forever.
-    if ((ctxIn.currentTime - recStarted) > MAX_SECONDS) stopRecording();
-  };
-  sourceNode.connect(workletNode);
-  // A worklet with no destination can be optimised away in some browsers; a muted gain
-  // keeps it alive without echoing the mic back to the speakers.
-  const mute = ctxIn.createGain();
-  mute.gain.value = 0;
-  workletNode.connect(mute).connect(ctxIn.destination);
-
-  recording = true;
-  recStarted = ctxIn.currentTime;
-  $("micBtn").classList.add("rec");
-  $("micBtn").textContent = "⏺ Listening… click to stop";
-  $("asrMeta").textContent = "";
-}
-
-/** Resample the captured Float32 to 16 kHz mono and wrap it as a PCM WAV. */
-async function encodeWav(float32, inputRate) {
-  const outLength = Math.round((float32.length * TARGET_RATE) / inputRate);
-  // OfflineAudioContext does a proper resample rather than dropping samples. This is the
-  // whole reason the server needs no audio library.
-  const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-  const off = new OfflineCtx(1, outLength, TARGET_RATE);
-  const buf = off.createBuffer(1, float32.length, inputRate);
-  buf.copyToChannel(float32, 0);
-  const src = off.createBufferSource();
-  src.buffer = buf;
-  src.connect(off.destination);
-  src.start();
-  const rendered = await off.startRendering();
-  const samples = rendered.getChannelData(0);
-
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
-  const str = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
-  str(0, "RIFF");
-  view.setUint32(4, 36 + samples.length * 2, true);
-  str(8, "WAVE");
-  str(12, "fmt ");
-  view.setUint32(16, 16, true);          // PCM header size
-  view.setUint16(20, 1, true);           // format = PCM
-  view.setUint16(22, 1, true);           // channels = mono
-  view.setUint32(24, TARGET_RATE, true);
-  view.setUint32(28, TARGET_RATE * 2, true);   // byte rate
-  view.setUint16(32, 2, true);           // block align
-  view.setUint16(34, 16, true);          // bits per sample
-  str(36, "data");
-  view.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  return new Blob([view], { type: "application/octet-stream" });
-}
-
-async function stopRecording() {
-  if (!recording) return;
-  recording = false;
-  $("micBtn").classList.remove("rec");
-  $("micBtn").textContent = "🎤 Click to speak";
-  $("level").style.width = "0%";
-
-  const inputRate = audioCtx.sampleRate;
-  const captured = chunks;
-  chunks = [];
-
-  try { sourceNode?.disconnect(); } catch {}
-  try { workletNode?.disconnect(); } catch {}
-  micStream?.getTracks().forEach(t => t.stop());
-
-  if (!captured.length) {
-    $("asrMeta").textContent = "nothing was captured";
-    return;
-  }
-  // Concatenate the blocks into one buffer.
-  const total = captured.reduce((n, c) => n + c.length, 0);
-  const joined = new Float32Array(total);
-  let at = 0;
-  for (const c of captured) { joined.set(c, at); at += c.length; }
-
-  const seconds = total / inputRate;
-  if (seconds < 0.2) {
-    $("asrMeta").textContent = "that was too short to transcribe";
-    return;
-  }
-
-  $("asrMeta").textContent = "transcribing…";
-  try {
-    const wav = await encodeWav(joined, inputRate);
-    const lang = $("lang").value;
-    const response = await fetch(`/api/transcribe?lang=${encodeURIComponent(lang)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: wav,
-    });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.detail || `HTTP ${response.status}`);
-    $("asrMeta").textContent =
-      `${body.model} · ${body.duration_s}s audio · ${body.latency_ms} ms`;
-    await hearAndObey(body.transcript);
-    pushHistory(`heard “${body.transcript}”`);
-  } catch (err) {
-    $("asrMeta").innerHTML = `<span class="bad">transcription failed: ${err.message}</span>`;
-  }
-}
-
-async function toggleMic() {
-  if (recording) { await stopRecording(); return; }
-  try {
-    await startRecording();
+    await micRecorder.start();
+    $("asrMeta").textContent = "";
   } catch (err) {
     // Permission denied is the common case and deserves a plain sentence, not a stack.
-    const msg = err?.name === "NotAllowedError"
+    const msg = err.kind === "permission"
       ? "microphone permission denied — use the buttons or the keyboard instead"
       : `could not start the microphone: ${err.message}`;
     $("asrMeta").innerHTML = `<span class="bad">${msg}</span>`;
     $("micBtn").classList.remove("rec");
     $("micBtn").textContent = "🎤 Click to speak";
+  }
+});
+
+async function finishRecording() {
+  let wav;
+  try {
+    ({ wav } = await micRecorder.stop());
+  } catch (err) {
+    // "empty" and "too-short" are the two a mis-click produces; both are the user's own
+    // doing, so they read as instructions rather than as failures.
+    const msg = err.kind === "empty" ? "nothing was captured"
+      : err.kind === "too-short" ? "that was too short to transcribe"
+      : err.message;
+    $("asrMeta").innerHTML = `<span class="bad">${msg}</span>`;
+    return;
+  }
+
+  $("asrMeta").textContent = "transcribing…";
+  try {
+    const body = await postTranscribe(wav, {
+      lang: $("lang").value,
+      fetchImpl: window.fetch.bind(window),
+    });
+    $("asrMeta").textContent = `${body.model} · ${body.duration_s}s audio · ${body.latency_ms} ms`;
+    await hearAndObey(body.transcript);
+    pushHistory(`heard “${body.transcript}”`);
+  } catch (err) {
+    $("asrMeta").innerHTML = `<span class="bad">transcription failed: ${err.detail || err.message}</span>`;
   }
 }
 
@@ -767,7 +655,6 @@ function updateLangNote() {
 
 // ---- wiring -----------------------------------------------------------------
 
-$("micBtn").addEventListener("click", toggleMic);
 $("lang").addEventListener("change", updateLangNote);
 $("model").addEventListener("change", updateLangNote);
 
