@@ -13,6 +13,13 @@ export const CONFIG = {
   delayValueId: "oms-delay-value",
   backchannelWho: "OMS — 추임새",
   answerWho: "laya — 주류도매",
+  voice: {
+    buttonId: "mic",
+    levelId: "mic-level",
+    metaId: "voice-meta",
+    lang: "ko",
+    idleLabel: "🎤 말하기",
+  },
 };
 
 if (typeof document !== "undefined") wireChat(CONFIG);

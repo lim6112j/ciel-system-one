@@ -2213,6 +2213,12 @@ as 주문 / 조회 / 질문, shows a short Korean 추임새 immediately, then ap
 OpenRouter answer. The delay slider works exactly as on the VDS page: the LLM
 request starts at submit, only the classifier request waits 50–500 ms.
 
+### Voice input
+
+Click **🎤 말하기**, speak, then click again to stop. The transcript follows the same
+OMS backchannel-then-answer flow as a typed message. Like the VDS page, recognition is
+local (`moonshine-tiny-ko`) and requires `localhost` or HTTPS for microphone access.
+
 Both decision_lab configs bind port 8000 (and llama-server 8080), so run one at a
 time. Stop the VDS service and start OMS with:
 

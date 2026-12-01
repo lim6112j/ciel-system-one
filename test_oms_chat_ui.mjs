@@ -10,3 +10,11 @@ test("oms wrapper points at the oms endpoints", () => {
   assert.equal(OMS_CONFIG.clientWarning, "OMS를 사용할 수 없어 기본 추임새를 썼어요.");
   assert.equal(OMS_CONFIG.classifierLabel, "OMS");
 });
+
+test("oms wrapper opts into voice with the korean model", () => {
+  assert.equal(OMS_CONFIG.voice.buttonId, "mic");
+  assert.equal(OMS_CONFIG.voice.lang, "ko");
+  assert.equal(OMS_CONFIG.voice.levelId, "mic-level");
+  assert.equal(OMS_CONFIG.voice.metaId, "voice-meta");
+  assert.equal(OMS_CONFIG.voice.idleLabel, "🎤 말하기");
+});

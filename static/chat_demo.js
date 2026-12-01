@@ -7,7 +7,7 @@
 // Voice input is opt-in per page: pass `config.voice` and the page also gets a
 // microphone button whose transcript goes through the same `send()` the composer
 // uses, so a spoken turn and a typed turn are indistinguishable downstream. A page
-// that names no button (OMS today) is untouched.
+// that names no button is untouched.
 
 import { createRecorder, browserEnv, postTranscribe } from "./mic.js";
 
