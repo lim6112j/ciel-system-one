@@ -595,6 +595,11 @@ server only ever sees that one format, which the stdlib `wave` module reads.
 something else again in Safari, and decoding either server-side would mean shipping
 ffmpeg.
 
+Digital silence is rejected before the model is loaded (`MIN_PEAK = 1e-3`): the Korean
+checkpoint was measured transcribing one second of zeros to **“네. 네.”**, and a stray
+microphone click must not become a chat turn. Speech attenuated by 30 dB still peaks
+well above the floor, so quiet but real audio passes.
+
 One hazard is worth recording. `laya_startup.py` sets `HF_HUB_OFFLINE=1` so laya never
 reaches for the network mid-prediction, and that flag would also stop the first
 Moonshine download dead. `asr.py` lifts it around the load and restores the original
@@ -2172,6 +2177,23 @@ route question and the page first shows a short, intent-shaped 추임새 from th
 answer when it arrives. The two requests start together, so the fast classification
 fills the wait instead of adding to it. The `VDS …ms` / `LLM …ms` chips make the
 difference visible.
+
+### Voice input
+
+Click **🎤 말하기**, speak, then click again to stop. The transcript goes through the
+same two-stage flow as a typed message: it appears as your message, then the VDS
+backchannel, then the LLM answer. Recognition is **local** (`moonshine-tiny-ko`, ~110 MB
+on first use; the Korean checkpoint is **not MIT** — see the table above), not a browser
+speech service. The page needs `localhost` or HTTPS for `getUserMedia`.
+
+The level meter and the `model · duration · latency` line under the composer are the
+diagnostic: a moving meter with a wrong transcript points at recognition, a still meter
+at the microphone. Measured on clean Korean speech, the model transcribes both demo
+phrases correctly even after 30 dB attenuation; white noise at 10 dB SNR makes it
+hallucinate, so the capture path requests `echoCancellation` and `noiseSuppression`.
+Digital silence now fails with a 400 instead of transcribing to “네. 네.”.
+
+### Running the fast path
 
 The fast call uses `ciel.base_url()`, so start that service with `configs/vds.yaml`
 (`python -m decision_lab --config configs/vds.yaml ui` in `../ciel-system-one-model`)

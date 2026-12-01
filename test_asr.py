@@ -146,6 +146,59 @@ def test_a_click_of_silence_at_the_minimum_length_is_accepted():
     assert out.size == asr.MIN_SAMPLES
 
 
+# ---- silence ---------------------------------------------------------------------------
+#
+# MEASURED, NOT ASSUMED. Asked to transcribe one second of digital silence, moonshine-tiny-ko
+# returns "네. 네." — a confident hallucination, not an error. That is worse than refusing:
+# a stray mic click would otherwise become a chat turn with nonsense in it. The guard lives in
+# `transcribe()`, NOT in `_wav_to_float32()`, because decoding is a format concern and silence
+# is a model concern — and because the guard must run before the model is loaded.
+
+def test_digital_silence_is_silence():
+    assert asr._is_silent(np.zeros(asr.SAMPLE_RATE, dtype=np.float32))
+
+
+def test_a_quiet_but_real_signal_is_not_silence():
+    """Speech attenuated by 30 dB still peaks around 0.016, far above the floor.
+
+    This is the case the guard must not break: a quiet microphone or a distant speaker is
+    still speech, and rejecting it would trade a hallucination for a false alarm.
+    """
+    quiet = (0.5 * np.sin(2 * np.pi * 220 * np.arange(8000) / asr.SAMPLE_RATE) * 0.0316)
+    assert float(np.max(np.abs(quiet))) > asr.MIN_PEAK
+    assert not asr._is_silent(quiet.astype(np.float32))
+
+
+def test_the_peak_exactly_at_the_floor_is_not_silence():
+    """`<`, not `<=`: the boundary itself is usable."""
+    assert not asr._is_silent(np.full(1600, asr.MIN_PEAK, dtype=np.float32))
+
+
+def test_a_signal_just_above_the_floor_is_not_silence():
+    assert not asr._is_silent(np.full(1600, asr.MIN_PEAK * 2, dtype=np.float32))
+
+
+def test_transcribe_refuses_silence_before_touching_the_model(monkeypatch):
+    """The order is the point: a silent upload must not load (or download) a checkpoint."""
+    def boom(lang):
+        raise AssertionError("the model was loaded for a silent recording")
+
+    monkeypatch.setattr(asr, "_load", boom)
+    with pytest.raises(asr.AsrError, match="silent"):
+        asr.transcribe(make_wav(np.zeros(asr.SAMPLE_RATE, dtype=np.float32)), "ko")
+
+
+def test_the_silence_error_carries_no_status_so_the_server_answers_400():
+    """A silent recording is the caller's fault, not an upstream one — the same split the
+    rest of AsrError uses, so the UI can say "that recording was unusable"."""
+    try:
+        asr.transcribe(make_wav(np.zeros(asr.SAMPLE_RATE, dtype=np.float32)), "ko")
+    except asr.AsrError as exc:
+        assert exc.status is None
+    else:
+        pytest.fail("expected AsrError")
+
+
 # ---- language and model selection -----------------------------------------------------
 
 def test_the_supported_languages_are_english_and_korean():
